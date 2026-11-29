@@ -12,6 +12,7 @@ const PORT = 5000;
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Routes
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/cashier", cashierRouter);
 app.use("/api/v1/categories", categoryRouter);
@@ -19,10 +20,11 @@ app.use("/api/v1/orders", orderRouter);
 app.use("/api/v1/reports", reportRouter);
 app.use("/api/v1/transactions", transactionRouter);
 
+// Default route
 app.get("/", (req, res) => {
   res.status(200).json({
     success: true,
-    message: "Server is running",
+    message: "MENKO API is running",
   });
 });
 
