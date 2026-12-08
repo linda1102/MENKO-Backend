@@ -1,14 +1,30 @@
+
 import { Router } from "express";
-import TransactionController from "../../controllers/transaction/transaction.controller";
 import { authenticate } from "../../middleware/auth.middleware";
+
+import {
+  createPayment,
+  handleMidtransNotification,
+  getAllTransactions,
+  confirmCashPayment,
+} from "../../controllers/transaction/transaction.controller";
 
 const router = Router();
 
-// Membuat transaksi pembayaran
+// Webhook Midtrans
+router.post("/notification", handleMidtransNotification);
+
+// Admin & Kasir melihat daftar transaksi
+router.get("/", authenticate, getAllTransactions);
+
+// Customer membuat pembayaran QRIS
+router.post("/:orderId", createPayment);
+
+// Kasir mengonfirmasi pembayaran tunai
 router.post(
-  "/:orderId",
+  "/:orderId/cash/confirm",
   authenticate,
-  TransactionController.createTransaction
+  confirmCashPayment
 );
 
 export default router;

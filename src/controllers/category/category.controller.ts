@@ -1,4 +1,3 @@
-
 import { Request, Response } from "express";
 import { db } from "../../config/db";
 import { categoriesTable, productsTable } from "../../config/schema";

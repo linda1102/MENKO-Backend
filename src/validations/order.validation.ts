@@ -1,9 +1,17 @@
+
 import { z } from "zod";
 
 // VALIDASI ITEM ORDER
 const orderItemSchema = z.object({
   productId: z.number().int().positive("ID produk tidak valid"),
+
   quantity: z.number().int().positive("Jumlah produk minimal 1"),
+
+  variant: z
+    .enum(["cold", "hot"])
+    .nullable()
+    .optional(),
+
   note: z
     .string()
     .trim()
@@ -19,6 +27,10 @@ export const createOrderSchema = z.object({
     .trim()
     .min(1, "Nomor meja wajib diisi")
     .max(10, "Nomor meja maksimal 10 karakter"),
+
+  paymentMethod: z.enum(["cash", "qris"], {
+    message: "Metode pembayaran tidak valid",
+  }),
 
   items: z
     .array(orderItemSchema)

@@ -6,23 +6,21 @@ import bcrypt from "bcryptjs";
 import { ZodError } from "zod";
 import { eq } from "drizzle-orm";
 import jwt from "jsonwebtoken";
+import cloudinary from "../../config/cloudinary";
 
 export class AuthController {
   // LOGIN ADMIN DAN KASIR
   login = async (req: Request, res: Response) => {
     try {
-      // Validasi request body
       const validateData = loginSchema.parse(req.body);
       const { email, password } = validateData;
 
-      // Cari user berdasarkan email
       const [user] = await db
         .select()
         .from(usersTable)
         .where(eq(usersTable.email, email))
         .limit(1);
 
-      // Periksa apakah user ditemukan
       if (!user) {
         return res.status(401).json({
           success: false,
@@ -30,7 +28,6 @@ export class AuthController {
         });
       }
 
-      // Periksa status akun
       if (!user.isActive) {
         return res.status(403).json({
           success: false,
@@ -38,7 +35,6 @@ export class AuthController {
         });
       }
 
-      // Periksa password
       const isPasswordValid = await bcrypt.compare(
         password,
         user.password
@@ -51,7 +47,6 @@ export class AuthController {
         });
       }
 
-      // Pastikan role merupakan admin atau cashier
       if (user.role !== "admin" && user.role !== "cashier") {
         return res.status(403).json({
           success: false,
@@ -59,7 +54,6 @@ export class AuthController {
         });
       }
 
-      // Buat JWT token
       const token = jwt.sign(
         {
           id: user.id,
@@ -81,6 +75,7 @@ export class AuthController {
             username: user.name,
             email: user.email,
             role: user.role,
+            photoUrl: user.photoUrl,
           },
         },
       });
@@ -121,6 +116,7 @@ export class AuthController {
           email: usersTable.email,
           role: usersTable.role,
           isActive: usersTable.isActive,
+          photoUrl: usersTable.photoUrl,
         })
         .from(usersTable)
         .where(eq(usersTable.id, userId))
@@ -142,6 +138,7 @@ export class AuthController {
             username: user.name,
             email: user.email,
             role: user.role,
+            photoUrl: user.photoUrl,
           },
         },
       });
@@ -151,6 +148,97 @@ export class AuthController {
       return res.status(500).json({
         success: false,
         message: "Internal server error",
+      });
+    }
+  };
+
+  // UPDATE FOTO PROFIL
+  updateProfilePhoto = async (req: Request, res: Response) => {
+    try {
+      const userId = req.user?.id;
+
+      if (!userId) {
+        return res.status(401).json({
+          success: false,
+          message: "Unauthorized",
+        });
+      }
+
+      if (!req.file) {
+        return res.status(400).json({
+          success: false,
+          message: "Foto profil belum dipilih",
+        });
+      }
+
+      const [user] = await db
+        .select()
+        .from(usersTable)
+        .where(eq(usersTable.id, userId))
+        .limit(1);
+
+      if (!user || !user.isActive) {
+        return res.status(404).json({
+          success: false,
+          message: "User tidak ditemukan",
+        });
+      }
+
+      const result = await new Promise<{ secure_url: string }>(
+        (resolve, reject) => {
+          const stream = cloudinary.uploader.upload_stream(
+            {
+              folder: "menko/profile",
+              resource_type: "image",
+            },
+            (error, result) => {
+              if (error) {
+                reject(error);
+              } else if (!result) {
+                reject(new Error("Upload foto gagal"));
+              } else {
+                resolve(result);
+              }
+            }
+          );
+
+          stream.end(req.file!.buffer);
+        }
+      );
+
+      const [updatedUser] = await db
+        .update(usersTable)
+        .set({
+          photoUrl: result.secure_url,
+        })
+        .where(eq(usersTable.id, userId))
+        .returning({
+          id: usersTable.id,
+          name: usersTable.name,
+          email: usersTable.email,
+          role: usersTable.role,
+          photoUrl: usersTable.photoUrl,
+        });
+
+      return res.status(200).json({
+        success: true,
+        message: "Foto profil berhasil diperbarui",
+        data: {
+          user: {
+            id: updatedUser.id,
+            username: updatedUser.name,
+            email: updatedUser.email,
+            role: updatedUser.role,
+            photoUrl: updatedUser.photoUrl,
+          },
+        },
+      });
+    } catch (error) {
+      console.error("Update profile photo error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Gagal memperbarui foto profil",
       });
     }
   };

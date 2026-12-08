@@ -1,10 +1,11 @@
-
 import { Request, Response } from "express";
 import { db } from "../../config/db";
 import {
   ordersTable,
   orderDetailsTable,
   productsTable,
+  categoriesTable,
+  transactionsTable,
 } from "../../config/schema";
 import {
   createOrderSchema,
@@ -20,9 +21,7 @@ class OrderController {
       const validateData = createOrderSchema.parse(req.body);
 
       const result = await db.transaction(async (tx) => {
-        const productIds = validateData.items.map(
-          (item) => item.productId
-        );
+        const productIds = validateData.items.map((item) => item.productId);
 
         const products = await tx
           .select()
@@ -33,12 +32,12 @@ class OrderController {
           throw new Error("PRODUCT_NOT_FOUND");
         }
 
+        const categories = await tx.select().from(categoriesTable);
+
         let totalAmount = 0;
 
         const orderItems = validateData.items.map((item) => {
-          const product = products.find(
-            (p) => p.id === item.productId
-          );
+          const product = products.find((p) => p.id === item.productId);
 
           if (!product || !product.isAvailable) {
             throw new Error("PRODUCT_NOT_AVAILABLE");
@@ -46,6 +45,18 @@ class OrderController {
 
           if (product.stock < item.quantity) {
             throw new Error("INSUFFICIENT_STOCK");
+          }
+
+          const category = categories.find((c) => c.id === product.categoryId);
+
+          const isDrink = category?.name.trim().toLowerCase() === "minuman";
+
+          if (isDrink && !item.variant) {
+            throw new Error("DRINK_VARIANT_REQUIRED");
+          }
+
+          if (!isDrink && item.variant) {
+            throw new Error("VARIANT_NOT_ALLOWED");
           }
 
           const subtotal = product.price * item.quantity;
@@ -57,7 +68,8 @@ class OrderController {
             quantity: item.quantity,
             unitPrice: product.price,
             subtotal,
-            note: item.note ?? null,
+            note: item.note?.trim() || null,
+            variant: item.variant ?? null,
           };
         });
 
@@ -77,12 +89,23 @@ class OrderController {
           orderItems.map((item) => ({
             orderId: newOrder.id,
             ...item,
-          }))
+          })),
         );
+
+        const [newTransaction] = await tx
+          .insert(transactionsTable)
+          .values({
+            orderId: newOrder.id,
+            paymentMethod: validateData.paymentMethod,
+            amount: totalAmount,
+            paymentStatus: "pending",
+          })
+          .returning();
 
         return {
           ...newOrder,
           items: orderItems,
+          transaction: newTransaction,
         };
       });
 
@@ -101,24 +124,35 @@ class OrderController {
       }
 
       if (error instanceof Error) {
-        if (error.message === "PRODUCT_NOT_FOUND") {
-          return res.status(404).json({
-            success: false,
+        const errors: Record<string, { status: number; message: string }> = {
+          PRODUCT_NOT_FOUND: {
+            status: 404,
             message: "Produk tidak ditemukan",
-          });
-        }
-
-        if (error.message === "PRODUCT_NOT_AVAILABLE") {
-          return res.status(400).json({
-            success: false,
+          },
+          PRODUCT_NOT_AVAILABLE: {
+            status: 400,
             message: "Produk sedang tidak tersedia",
-          });
-        }
-
-        if (error.message === "INSUFFICIENT_STOCK") {
-          return res.status(409).json({
-            success: false,
+          },
+          INSUFFICIENT_STOCK: {
+            status: 409,
             message: "Stok produk tidak mencukupi",
+          },
+          DRINK_VARIANT_REQUIRED: {
+            status: 400,
+            message: "Pilih varian dingin atau panas untuk minuman",
+          },
+          VARIANT_NOT_ALLOWED: {
+            status: 400,
+            message: "Varian hanya boleh dipilih untuk produk minuman",
+          },
+        };
+
+        const knownError = errors[error.message];
+
+        if (knownError) {
+          return res.status(knownError.status).json({
+            success: false,
+            message: knownError.message,
           });
         }
       }
@@ -132,7 +166,7 @@ class OrderController {
     }
   };
 
-  // GET ALL ORDERS
+  // GET ALL ORDERS - ADMIN & CASHIER
   getAllOrders = async (req: Request, res: Response) => {
     try {
       const orders = await db
@@ -155,7 +189,7 @@ class OrderController {
     }
   };
 
-  // GET ORDER BY ID
+  // GET ORDER BY ID - ADMIN & CASHIER
   getOrderById = async (req: Request, res: Response) => {
     try {
       const orderId = Number(req.params.id);
@@ -185,16 +219,99 @@ class OrderController {
         .from(orderDetailsTable)
         .where(eq(orderDetailsTable.orderId, orderId));
 
+      const [transaction] = await db
+        .select()
+        .from(transactionsTable)
+        .where(eq(transactionsTable.orderId, orderId))
+        .limit(1);
+
       return res.status(200).json({
         success: true,
         message: "Detail pesanan berhasil diambil",
         data: {
           ...order,
           items: details,
+          transaction: transaction ?? null,
         },
       });
     } catch (error) {
       console.error("Get order error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Terjadi kesalahan pada server",
+      });
+    }
+  };
+  // TRACK ORDER - CUSTOMER TANPA LOGIN
+  trackOrder = async (req: Request, res: Response) => {
+    try {
+      const orderCode = String(req.params.orderCode ?? "").trim();
+
+      if (!orderCode) {
+        return res.status(400).json({
+          success: false,
+          message: "Kode pesanan wajib diisi",
+        });
+      }
+
+      const [order] = await db
+        .select()
+        .from(ordersTable)
+        .where(eq(ordersTable.orderCode, orderCode))
+        .limit(1);
+
+      if (!order) {
+        return res.status(404).json({
+          success: false,
+          message: "Pesanan tidak ditemukan",
+        });
+      }
+
+      const details = await db
+        .select({
+          id: orderDetailsTable.id,
+          productId: orderDetailsTable.productId,
+          productName: orderDetailsTable.productName,
+          quantity: orderDetailsTable.quantity,
+          unitPrice: orderDetailsTable.unitPrice,
+          subtotal: orderDetailsTable.subtotal,
+          note: orderDetailsTable.note,
+          variant: orderDetailsTable.variant,
+          imageUrl: productsTable.imageUrl,
+        })
+        .from(orderDetailsTable)
+        .leftJoin(
+          productsTable,
+          eq(orderDetailsTable.productId, productsTable.id)
+        )
+        .where(eq(orderDetailsTable.orderId, order.id));
+
+      const [transaction] = await db
+        .select({
+          paymentMethod: transactionsTable.paymentMethod,
+          paymentStatus: transactionsTable.paymentStatus,
+          amount: transactionsTable.amount,
+        })
+        .from(transactionsTable)
+        .where(eq(transactionsTable.orderId, order.id))
+        .limit(1);
+
+      return res.status(200).json({
+        success: true,
+        message: "Status pesanan berhasil diambil",
+        data: {
+          orderCode: order.orderCode,
+          tableNumber: order.tableNumber,
+          status: order.status,
+          totalAmount: order.totalAmount,
+          createdAt: order.createdAt,
+          items: details,
+          transaction: transaction ?? null,
+        },
+      });
+    } catch (error) {
+      console.error("Track order error:", error);
 
       return res.status(500).json({
         success: false,
@@ -222,7 +339,8 @@ class OrderController {
           .select()
           .from(ordersTable)
           .where(eq(ordersTable.id, orderId))
-          .limit(1);
+          .limit(1)
+          .for("update");
 
         if (!order) {
           throw new Error("ORDER_NOT_FOUND");
@@ -231,7 +349,7 @@ class OrderController {
         const nextStatus = validateData.status;
 
         const allowedTransitions: Record<string, string[]> = {
-          pending: ["confirmed", "cancelled"],
+          pending: ["cancelled"],
           confirmed: ["preparing"],
           preparing: ["ready"],
           ready: ["completed"],
@@ -239,66 +357,13 @@ class OrderController {
           cancelled: [],
         };
 
-        if (
-          !allowedTransitions[order.status].includes(nextStatus)
-        ) {
+        if (!allowedTransitions[order.status].includes(nextStatus)) {
           throw new Error("INVALID_STATUS_TRANSITION");
-        }
-
-        // Stok dikurangi hanya ketika pending menjadi confirmed
-        if (order.status === "pending" && nextStatus === "confirmed") {
-          const details = await tx
-            .select()
-            .from(orderDetailsTable)
-            .where(eq(orderDetailsTable.orderId, orderId));
-
-          const productIds = details.map(
-            (item) => item.productId
-          );
-
-          const products = await tx
-            .select()
-            .from(productsTable)
-            .where(inArray(productsTable.id, productIds))
-            .for("update");
-
-          for (const item of details) {
-            const product = products.find(
-              (p) => p.id === item.productId
-            );
-
-            if (!product || !product.isAvailable) {
-              throw new Error("PRODUCT_NOT_AVAILABLE");
-            }
-
-            if (product.stock < item.quantity) {
-              throw new Error("INSUFFICIENT_STOCK");
-            }
-          }
-
-          for (const item of details) {
-            const product = products.find(
-              (p) => p.id === item.productId
-            )!;
-
-            await tx
-              .update(productsTable)
-              .set({
-                stock: product.stock - item.quantity,
-                updatedAt: new Date(),
-              })
-              .where(eq(productsTable.id, item.productId));
-          }
         }
 
         const [updated] = await tx
           .update(ordersTable)
-          .set({
-            status: nextStatus,
-            ...(nextStatus === "confirmed"
-              ? { cashierId: req.user?.id ?? null }
-              : {}),
-          })
+          .set({ status: nextStatus })
           .where(eq(ordersTable.id, orderId))
           .returning();
 
@@ -330,21 +395,8 @@ class OrderController {
         if (error.message === "INVALID_STATUS_TRANSITION") {
           return res.status(400).json({
             success: false,
-            message: "Perubahan status pesanan tidak diperbolehkan",
-          });
-        }
-
-        if (error.message === "PRODUCT_NOT_AVAILABLE") {
-          return res.status(409).json({
-            success: false,
-            message: "Ada produk yang sudah tidak tersedia",
-          });
-        }
-
-        if (error.message === "INSUFFICIENT_STOCK") {
-          return res.status(409).json({
-            success: false,
-            message: "Stok tidak mencukupi untuk mengonfirmasi pesanan",
+            message:
+              "Perubahan status tidak diperbolehkan. Pesanan harus dibayar sebelum dikonfirmasi.",
           });
         }
       }
