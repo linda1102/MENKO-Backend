@@ -10,7 +10,6 @@ import {
   and,
   eq,
   gte,
-  lte,
   sql,
   desc,
 } from "drizzle-orm";
@@ -18,7 +17,7 @@ import { reportQuerySchema } from "../../validations/report.validation";
 import { ZodError } from "zod";
 
 class ReportController {
-  // DASHBOARD SUMMARY
+  // DASHBOARD
   getDashboard = async (req: Request, res: Response) => {
     try {
       const [revenue] = await db
@@ -54,7 +53,7 @@ class ReportController {
     }
   };
 
-  // SALES REPORT
+  // LAPORAN PENJUALAN
   getSalesReport = async (req: Request, res: Response) => {
     try {
       const filters = reportQuerySchema.parse(req.query);
@@ -64,10 +63,12 @@ class ReportController {
       ];
 
       if (filters.startDate) {
+        const startDate = `${filters.startDate}T00:00:00.000Z`;
+
         conditions.push(
           gte(
             transactionsTable.createdAt,
-            new Date(`${filters.startDate}T00:00:00.000Z`)
+            new Date(startDate)
           )
         );
       }
@@ -76,10 +77,11 @@ class ReportController {
         const endDate = new Date(
           `${filters.endDate}T00:00:00.000Z`
         );
+
         endDate.setUTCDate(endDate.getUTCDate() + 1);
 
         conditions.push(
-          sql`${transactionsTable.createdAt} < ${endDate}`
+          sql`${transactionsTable.createdAt} < ${endDate.toISOString()}`
         );
       }
 
@@ -94,13 +96,17 @@ class ReportController {
 
       const groupedSales: Record<
         string,
-        { totalTransactions: number; totalRevenue: number }
+        {
+          totalTransactions: number;
+          totalRevenue: number;
+        }
       > = {};
 
       for (const transaction of transactions) {
         if (!transaction.createdAt) continue;
 
         const date = transaction.createdAt;
+
         const key =
           filters.period === "monthly"
             ? `${date.getUTCFullYear()}-${String(
@@ -116,16 +122,20 @@ class ReportController {
         }
 
         groupedSales[key].totalTransactions += 1;
-        groupedSales[key].totalRevenue += transaction.amount;
+        groupedSales[key].totalRevenue += Number(
+          transaction.amount
+        );
       }
 
       return res.status(200).json({
         success: true,
         message: "Laporan penjualan berhasil diambil",
-        data: Object.entries(groupedSales).map(([date, value]) => ({
-          date,
-          ...value,
-        })),
+        data: Object.entries(groupedSales).map(
+          ([date, value]) => ({
+            date,
+            ...value,
+          })
+        ),
       });
     } catch (error) {
       if (error instanceof ZodError) {
@@ -145,8 +155,11 @@ class ReportController {
     }
   };
 
-  // BEST SELLING PRODUCTS
-  getBestSellingProducts = async (req: Request, res: Response) => {
+  // PRODUK TERLARIS
+  getBestSellingProducts = async (
+    req: Request,
+    res: Response
+  ) => {
     try {
       const products = await db
         .select({

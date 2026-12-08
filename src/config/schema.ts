@@ -39,6 +39,7 @@ export const usersTable = pgTable("users", {
   email: varchar("email", { length: 150 }).notNull().unique(),
   password: varchar("password", { length: 255 }).notNull(),
   role: userRoleEnum("role").notNull(),
+  photoUrl: text("photo_url"),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow(),
 });
@@ -99,6 +100,7 @@ export const orderDetailsTable = pgTable(
     unitPrice: integer("unit_price").notNull(),
     subtotal: integer("subtotal").notNull(),
     note: varchar("note", { length: 255 }),
+    variant: varchar("variant", { length: 20 }),
   },
   (table) => [
     check("order_details_quantity_check", sql`${table.quantity} > 0`),

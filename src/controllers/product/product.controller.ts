@@ -1,28 +1,39 @@
+
 import { Request, Response } from "express";
 import { db } from "../../config/db";
 import {
   productsTable,
   categoriesTable,
+  orderDetailsTable,
 } from "../../config/schema";
-import { createProductSchema, updateProductSchema } from "../../validations/product.validations";
 import { eq } from "drizzle-orm";
 import { ZodError } from "zod";
+import {
+  createProductSchema,
+  updateProductSchema,
+} from "../../validations/product.validations";
+import cloudinary from "../../config/cloudinary";
 
-export class ProductController {
+class ProductController {
   // GET ALL PRODUCTS
   getAllProducts = async (req: Request, res: Response) => {
     try {
       const products = await db
         .select({
           id: productsTable.id,
+          categoryId: productsTable.categoryId,
           name: productsTable.name,
           description: productsTable.description,
           price: productsTable.price,
           stock: productsTable.stock,
           imageUrl: productsTable.imageUrl,
           isAvailable: productsTable.isAvailable,
-          categoryId: productsTable.categoryId,
-          categoryName: categoriesTable.name,
+          createdAt: productsTable.createdAt,
+          updatedAt: productsTable.updatedAt,
+          category: {
+            id: categoriesTable.id,
+            name: categoriesTable.name,
+          },
         })
         .from(productsTable)
         .leftJoin(
@@ -60,14 +71,19 @@ export class ProductController {
       const [product] = await db
         .select({
           id: productsTable.id,
+          categoryId: productsTable.categoryId,
           name: productsTable.name,
           description: productsTable.description,
           price: productsTable.price,
           stock: productsTable.stock,
           imageUrl: productsTable.imageUrl,
           isAvailable: productsTable.isAvailable,
-          categoryId: productsTable.categoryId,
-          categoryName: categoriesTable.name,
+          createdAt: productsTable.createdAt,
+          updatedAt: productsTable.updatedAt,
+          category: {
+            id: categoriesTable.id,
+            name: categoriesTable.name,
+          },
         })
         .from(productsTable)
         .leftJoin(
@@ -99,18 +115,67 @@ export class ProductController {
     }
   };
 
+  // UPLOAD PRODUCT IMAGE
+  uploadImage = async (req: Request, res: Response) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({
+          success: false,
+          message: "Foto produk belum dipilih",
+        });
+      }
+
+      const result = await new Promise<{ secure_url: string }>(
+        (resolve, reject) => {
+          const stream = cloudinary.uploader.upload_stream(
+            {
+              folder: "menko/products",
+              resource_type: "image",
+            },
+            (error, result) => {
+              if (error) {
+                reject(error);
+              } else if (!result) {
+                reject(new Error("Upload gambar gagal"));
+              } else {
+                resolve(result);
+              }
+            }
+          );
+
+          stream.end(req.file!.buffer);
+        }
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: "Foto produk berhasil diunggah",
+        data: {
+          imageUrl: result.secure_url,
+        },
+      });
+    } catch (error) {
+      console.error("Upload image error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Gagal mengunggah foto produk",
+      });
+    }
+  };
+
   // CREATE PRODUCT
   createProduct = async (req: Request, res: Response) => {
     try {
       const validateData = createProductSchema.parse(req.body);
 
-      const [category] = await db
+      const [existingCategory] = await db
         .select()
         .from(categoriesTable)
         .where(eq(categoriesTable.id, validateData.categoryId))
         .limit(1);
 
-      if (!category) {
+      if (!existingCategory) {
         return res.status(404).json({
           success: false,
           message: "Kategori tidak ditemukan",
@@ -119,15 +184,19 @@ export class ProductController {
 
       const [newProduct] = await db
         .insert(productsTable)
-        .values({
-          ...validateData,
-        })
+        .values(validateData)
         .returning();
 
       return res.status(201).json({
         success: true,
         message: "Produk berhasil ditambahkan",
-        data: newProduct,
+        data: {
+          ...newProduct,
+          category: {
+            id: existingCategory.id,
+            name: existingCategory.name,
+          },
+        },
       });
     } catch (error) {
       if (error instanceof ZodError) {
@@ -174,19 +243,26 @@ export class ProductController {
         });
       }
 
+      let category = null;
+
       if (validateData.categoryId !== undefined) {
-        const [category] = await db
+        const [existingCategory] = await db
           .select()
           .from(categoriesTable)
           .where(eq(categoriesTable.id, validateData.categoryId))
           .limit(1);
 
-        if (!category) {
+        if (!existingCategory) {
           return res.status(404).json({
             success: false,
             message: "Kategori tidak ditemukan",
           });
         }
+
+        category = {
+          id: existingCategory.id,
+          name: existingCategory.name,
+        };
       }
 
       const [updatedProduct] = await db
@@ -198,10 +274,28 @@ export class ProductController {
         .where(eq(productsTable.id, productId))
         .returning();
 
+      if (!category) {
+        const [existingCategory] = await db
+          .select()
+          .from(categoriesTable)
+          .where(eq(categoriesTable.id, updatedProduct.categoryId))
+          .limit(1);
+
+        if (existingCategory) {
+          category = {
+            id: existingCategory.id,
+            name: existingCategory.name,
+          };
+        }
+      }
+
       return res.status(200).json({
         success: true,
         message: "Produk berhasil diperbarui",
-        data: updatedProduct,
+        data: {
+          ...updatedProduct,
+          category,
+        },
       });
     } catch (error) {
       if (error instanceof ZodError) {
@@ -246,19 +340,27 @@ export class ProductController {
         });
       }
 
-      const [deletedProduct] = await db
-        .update(productsTable)
-        .set({
-          isAvailable: false,
-          updatedAt: new Date(),
-        })
-        .where(eq(productsTable.id, productId))
-        .returning();
+      const [existingOrderDetail] = await db
+        .select({ id: orderDetailsTable.id })
+        .from(orderDetailsTable)
+        .where(eq(orderDetailsTable.productId, productId))
+        .limit(1);
+
+      if (existingOrderDetail) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "Produk tidak bisa dihapus karena sudah digunakan dalam pesanan",
+        });
+      }
+
+      await db
+        .delete(productsTable)
+        .where(eq(productsTable.id, productId));
 
       return res.status(200).json({
         success: true,
-        message: "Produk berhasil dinonaktifkan",
-        data: deletedProduct,
+        message: "Produk berhasil dihapus",
       });
     } catch (error) {
       console.error("Delete product error:", error);

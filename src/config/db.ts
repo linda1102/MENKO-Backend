@@ -1,33 +1,29 @@
+
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
 import dotenv from "dotenv";
 import path from "node:path";
 
-dotenv.config({
-  path: path.resolve(process.cwd(), ".env"),
-  override: true,
-});
-
-console.log(
-  "DATABASE NAME:",
-  process.env.DATABASE_URL?.split("/").pop()?.split("?")[0]
-);
-
-const client = postgres(process.env.DATABASE_URL!, {
-  ssl: "require",
-});
-
-client`
-  SELECT
-    current_database() AS database_name,
-    current_schema() AS schema_name
-`
-  .then((result) => {
-    console.log("DATABASE CONNECTION CHECK:", result);
-  })
-  .catch((error) => {
-    console.error("DATABASE CONNECTION FAILED:", error);
+// Load .env hanya untuk pengembangan lokal
+if (!process.env.VERCEL) {
+  dotenv.config({
+    path: path.resolve(process.cwd(), ".env"),
   });
+}
 
+// Pastikan DATABASE_URL tersedia
+const databaseUrl = process.env.DATABASE_URL;
+
+if (!databaseUrl) {
+  throw new Error("DATABASE_URL belum diatur.");
+}
+
+// Koneksi PostgreSQL Aiven
+const client = postgres(databaseUrl, {
+  ssl: "require",
+  max: 1,
+});
+
+// Drizzle ORM
 export const db = drizzle(client, { schema });

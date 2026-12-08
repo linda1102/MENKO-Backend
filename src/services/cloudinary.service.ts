@@ -1,4 +1,3 @@
-import { UploadStream } from "cloudinary";
 import cloudinary from "../config/cloudinary";
 
 export const uploadCloudinary = (fileBuffer: Buffer): Promise<{secure_url: string; public_id: string}> => {
